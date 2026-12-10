@@ -1,9 +1,9 @@
 import sqlite3
-from registered_clients import *
+from registered_users import *
 from pending_messages import PendingMessage
 
 DB_FILE = "defensive.db"
-CLIENT_TABLE = "registered_clients"
+USER_TABLE = "registered_users"
 PENDING_MESSAGES_TABLE = "pending_messages"
 
 
@@ -16,9 +16,9 @@ class DbManager:
     #         conn = sqlite3.connect("defensive.db")
     #         c = conn.cursor()
 
-    #         if data.__class__.__name__ == "Client":
+    #         if data.__class__.__name__ == "User":
     #             c.execute(
-    #                 """CREATE TABLE IF NOT EXISTS registered_clients (
+    #                 """CREATE TABLE IF NOT EXISTS registered_users (
     #                 id UUID PRIMARY KEY,
     #                 user_name TEXT NOT NULL,
     #                 public_key TEXT NOT NULL,
@@ -29,7 +29,7 @@ class DbManager:
     #             c.execute(
     #                 """CREATE TABLE IF NOT EXISTS pending_messages (
     #                 id UUID PRIMARY KEY,
-    #                 client_id TEXT NOT NULL,
+    #                 user_id TEXT NOT NULL,
     #                 message TEXT NOT NULL,
     #                 timestamp timestamp
     #             )"""
@@ -41,15 +41,15 @@ class DbManager:
     def create_table(self):
         conn = sqlite3.connect(DB_FILE)
         c = conn.cursor()
-        self.create_client_table(c)
+        self.create_user_table(c)
         self.create_pending_messages_table(c)
 
         conn.commit()
         conn.close()
 
-    def create_client_table(self, c):
+    def create_user_table(self, c):
         c.execute(
-            f"""CREATE TABLE IF NOT EXISTS {CLIENT_TABLE} (
+            f"""CREATE TABLE IF NOT EXISTS {USER_TABLE} (
             id BLOB NOT NULL PRIMARY KEY,
             user_name TEXT UNIQUE NOT NULL,
             public_key TEXT NOT NULL,
@@ -62,7 +62,7 @@ class DbManager:
         c.execute(
             f"""CREATE TABLE IF NOT EXISTS {PENDING_MESSAGES_TABLE} (
             id UUID PRIMARY KEY,
-            client_id TEXT NOT NULL,
+            user_id TEXT NOT NULL,
             message TEXT NOT NULL,
             timestamp timestamp
         )"""
@@ -70,8 +70,8 @@ class DbManager:
 
     def insert_data(self, data):
         try:
-            if data.__class__.__name__ == "Client":
-                self.insert_client(data)
+            if data.__class__.__name__ == "User":
+                self.insert_user(data)
             elif data.__class__.__name__ == "PendingMessage":
                 self.insert_pending_message(data)
             else:
@@ -82,87 +82,89 @@ class DbManager:
 
         return True
 
-    def insert_client(self, client):
+    def insert_user(self, user):
         try:
-            self.check_client_fields(client)
+            self.check_user_fields(user)
 
             conn = sqlite3.connect("defensive.db")
             c = conn.cursor()
             c.execute(
-                "INSERT INTO registered_clients VALUES (?, ?, ?, ?)",
-                (client.id, client.user_name, client.public_key, client.last_seen),
+                "INSERT INTO registered_users VALUES (?, ?, ?, ?)",
+                (user.id, user.user_name, user.public_key, user.last_seen),
             )
             conn.commit()
             conn.close()
         except Exception as e:
-            raise ValueError(f'[ERROR] - Cant add "{client.user_name}" to db - {e}')
+            raise ValueError(f'[ERROR] - Cant add "{user.user_name}" to db - {e}')
 
     def insert_pending_message(self, message):
         conn = sqlite3.connect("defensive.db")
         c = conn.cursor()
         c.execute(
             "INSERT INTO pending_messages VALUES (?, ?, ?, ?)",
-            (message.id, message.client_id, message.message, message.timestamp),
+            (message.id, message.user_id, message.message, message.timestamp),
         )
         conn.commit()
         conn.close()
 
-    def check_client_fields(self, client):
-        if len(client.id) != clientFieldSize.ID.value:
+    def check_user_fields(self, user):
+        if len(user.id) != UserFieldSize.ID.value:
             raise ValueError(
-                f'[ERROR] - Cant add "{client.user_name}" to db - Invalid ID'
+                f'[ERROR] - Cant add "{user.user_name}" to db - Invalid ID'
             )
         elif (
-            len(client.user_name) > clientFieldSize.USER_NAME.value
-            or len(client.user_name) == 0
+            len(user.user_name) > UserFieldSize.USER_NAME.value
+            or len(user.user_name) == 0
         ):
             raise ValueError("Invalid user name")
         elif (
-            len(client.public_key) > clientFieldSize.PUBLIC_KEY.value
-            or len(client.public_key) == 0
+            len(user.public_key) > UserFieldSize.PUBLIC_KEY.value
+            or len(user.public_key) == 0
         ):
+            print("public_key-size", user.public_key.__sizeof__())
+            print("public_key", user.public_key)
             raise ValueError("Invalid public key")
-        elif self.client_id_exists(client.id):
-            raise ValueError(f"client with id {client.id} already exists")
-        elif self.client_name_exists(client.user_name):
-            raise ValueError(f"client with same name already exists")
+        elif self.user_id_exists(user.id):
+            raise ValueError(f"user with id {user.id} already exists")
+        elif self.user_name_exists(user.user_name):
+            raise ValueError(f"user with same name already exists")
 
-    def client_id_exists(self, id):
+    def user_id_exists(self, id):
         conn = sqlite3.connect("defensive.db")
         c = conn.cursor()
-        c.execute("SELECT * FROM registered_clients WHERE id=?", (id,))
+        c.execute("SELECT * FROM registered_users WHERE id=?", (id,))
         if c.fetchone():
             conn.close()
             return True
         conn.close()
         return False
 
-    def client_name_exists(self, user_name):
+    def user_name_exists(self, user_name):
         conn = sqlite3.connect("defensive.db")
         c = conn.cursor()
-        c.execute("SELECT * FROM registered_clients WHERE user_name=?", (user_name,))
+        c.execute("SELECT * FROM registered_users WHERE user_name=?", (user_name,))
         if c.fetchone():
             conn.close()
             return True
         conn.close()
         return False
 
-    def get_client_name(self, client):
+    def get_user_name(self, user):
         conn = sqlite3.connect("defensive.db")
         c = conn.cursor()
-        c.execute("SELECT user_name FROM registered_clients WHERE id=?", (client.id,))
+        c.execute("SELECT user_name FROM registered_users WHERE id=?", (user.id,))
         user_name = c.fetchone()[0]
         conn.close()
         return user_name
 
-    def get_client_id(self, client):
+    def get_user_id(self, user):
         id = None
         try:
             conn = sqlite3.connect("defensive.db")
             c = conn.cursor()
             c.execute(
-                "SELECT id FROM registered_clients WHERE user_name=?",
-                (client.user_name,),
+                "SELECT id FROM registered_users WHERE user_name=?",
+                (user.user_name,),
             )
             id = c.fetchone()[0]
             conn.close()
@@ -170,49 +172,49 @@ class DbManager:
         except Exception as e:
             return id
 
-    def get_client_public_key(self, client):
+    def get_user_public_key(self, user):
         conn = sqlite3.connect("defensive.db")
         c = conn.cursor()
         c.execute(
-            "SELECT public_key FROM registered_clients WHERE user_name=?",
-            (client.user_name,),
+            "SELECT public_key FROM registered_users WHERE user_name=?",
+            (user.user_name,),
         )
         public_key = c.fetchone()[0]
         conn.close()
         return public_key
 
-    def get_client_last_seen(self, client):
+    def get_user_last_seen(self, user):
         conn = sqlite3.connect("defensive.db")
         c = conn.cursor()
         c.execute(
-            "SELECT Last_seen FROM registered_clients WHERE user_name=?",
-            (client.user_name,),
+            "SELECT Last_seen FROM registered_users WHERE user_name=?",
+            (user.user_name,),
         )
         last_seen = c.fetchone()[0]
         conn.close()
         return last_seen
 
-    def client_exists(self, client):
+    def user_exists(self, user):
         if (
-            self.get_client_id(client) == client.id
-            and self.get_client_name(client) == client.user_name
+            self.get_user_id(user) == user.id
+            and self.get_user_name(user) == user.user_name
         ):
             return True
         return False
 
-    def get_clients(self, client):
-        # get id and username from all clients except the one with the given name
-        if not self.client_exists(client):
+    def get_users(self, user):
+        # get id and username from all users except the one with the given name
+        if not self.user_exists(user):
             raise ValueError(
-                f"[ERROR] - In get client list - got invalid details for {client.user_name}"
+                f"[ERROR] - In get user list - got invalid details for {user.user_name}"
             )
 
         conn = sqlite3.connect("defensive.db")
         c = conn.cursor()
         c.execute(
-            "SELECT id, user_name FROM registered_clients WHERE user_name!=?",
-            (client.user_name,),
+            "SELECT id, user_name FROM registered_users WHERE user_name!=?",
+            (user.user_name,),
         )
-        clients = c.fetchall()
+        users = c.fetchall()
         conn.close()
-        return clients
+        return users

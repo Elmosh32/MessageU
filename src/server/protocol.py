@@ -2,17 +2,30 @@
 
 from enum import Enum
 import json
+import struct
+import binascii
+
+ID_SIZE = 16
 
 
 ################################## Request parsing ##################################
-
-
 class ClientRequestCodes(Enum):
     Register = 600
     UsersList = 601
     GetUserPublicKey = 602
     SendMessage = 603
     GetPendingMessages = 604
+
+
+class RequestFieldsPosition(Enum):
+    ClientIdStart = 0
+    ClientIdEnd = 16
+    VersionStart = 16
+    VersionEnd = 17
+    CodeStart = 17
+    CodeEnd = 19
+    PayloadSizeStart = 19
+    PayloadSizeEnd = 23
 
 
 ################################## Response builders ##################################
@@ -27,68 +40,100 @@ class ServerResponseCodes(Enum):
     GeneralError = 9000
 
 
+class RequestHeader:
+    def __init__(self, client_id, version, code, payload_size):
+        self.client_id = client_id
+        self.version = version
+        self.code = code
+        self.payload_size = payload_size
+
+    def encode(self):
+        return struct.pack(
+            f">{ID_SIZE}s B H I",
+            self.client_id,
+            self.version,
+            self.code,
+            self.payload_size,
+        )
+
+
+class ResponseHeader:
+    def __init__(self, version, code, payload_size):
+        self.version = version
+        self.code = code
+        self.payload_size = payload_size
+
+    def encode(self):
+        return struct.pack(f">B H I", self.version, self.code, self.payload_size)
+
+
 ################################## Protocol Helper Functions ##################################
 
 
-def encode_client_request(payload):
-    return json.dumps({"payload": payload}).encode("utf-8")
+def decode_request(client_socket):
+    header_format = f">{ID_SIZE}s B H I"
+    header_size = struct.calcsize(header_format)
+
+    header_data = client_socket.recv(header_size)
+    if len(header_data) != header_size:
+        raise ValueError("Failed to receive full header")
+
+    # client_id, version, code, payload_size = struct.unpack(header_format, header_data)
+    (
+        RequestHeader.client_id,
+        RequestHeader.version,
+        RequestHeader.code,
+        RequestHeader.payload_size,
+    ) = struct.unpack(header_format, header_data)
+
+    payload_data = b""
+    while len(payload_data) < RequestHeader.payload_size:
+        chunk = client_socket.recv(RequestHeader.payload_size - len(payload_data))
+        if not chunk:
+            raise ValueError("Connection lost while receiving payload")
+        payload_data += chunk
+
+    payload = payload_data.decode("utf-8")
+
+    return {
+        RequestHeader: RequestHeader,
+        payload: payload,
+    }
 
 
-def decode_client_request(request: str):
-    if not request:
-        raise ValueError(
-            "not request ....... Invalid client request format: Request is empty or not a string."
-        )
-    elif not isinstance(request, str):
-        raise ValueError(
-            "not isinstance .......... Invalid client request format: Request is empty or not a string."
-        )
-    try:
-        data = json.loads(request)
-        payload = data.get("payload", {})
-        if not isinstance(payload, dict):
-            raise ValueError("Invalid payload format.")
-        return payload
-    except (KeyError, ValueError, json.JSONDecodeError) as e:
-        raise ValueError(f"Invalid client request format: {e}")
+def encode_response(code, user, version=1):
+    print("Code:", code)
+    if code == ServerResponseCodes.RegistrationSuccess.value:
+        print("Registration success")
+        return encode_registration_success_response(code, user, version)
+    elif code == ServerResponseCodes.UsersList.value:
+        return encode_users_list_response(user, version)
+    else:
+        print("General error")
+        return encode_general_error_response(version, code)
 
 
-def encode_client_request_code(request_code):
-    return json.dumps({"request_code": request_code.value}).encode("utf-8")
+def encode_registration_success_response(code, user, version):
+    header = ResponseHeader(version, code, len(user.id))
+    header_bytes = header.encode()
+
+    print("Header bytes:", header_bytes)
+    print("User ID:", user.id)
+    print("User ID length:", len(user.id))
+    print("code:", code)
+
+    # ✅ הוספת ה-User ID לגוף התגובה
+    response_bytes = header_bytes + user.id
+    print("Response bytes:", response_bytes)
+    print("Response bytes:", binascii.hexlify(response_bytes))  # ✅ הדפס תשובה שלמה
+
+    return response_bytes  # ✅ עכשיו מחזירים גם את ה-User ID
 
 
-def decode_client_request_code(request: str) -> ClientRequestCodes:
-    try:
-        data = json.loads(request)
-        request_code = data.get("request_code", {})
-        return request_code
-    except (KeyError, ValueError):
-        raise ValueError("Invalid server response format.")
+def encode_users_list_response(user, version):
+    pass
 
 
-def encode_server_response(payload):
-    if payload is None:
-        payload = {}
-    return json.dumps({"payload": payload}).encode("utf-8")
-
-
-def decode_server_response(response: str) -> dict:
-    try:
-        data = json.loads(response)
-        payload = data.get("payload", {})
-        return payload
-    except (KeyError, ValueError):
-        raise ValueError("Invalid server response format.")
-
-
-def encode_server_response_code(response_code):
-    return json.dumps({"response_code": response_code.value}).encode("utf-8")
-
-
-def decode_server_response_code(response: str) -> ServerResponseCodes:
-    try:
-        data = json.loads(response)
-        response_code = data.get("response_code", {})
-        return response_code
-    except (KeyError, ValueError):
-        raise ValueError("Invalid server response format.")
+def encode_general_error_response(version, code):
+    header = ResponseHeader(version, code, 0)
+    return header.encode()
