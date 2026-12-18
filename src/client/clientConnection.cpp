@@ -1,83 +1,79 @@
 #include "clientConnection.h"
 
-#include <iomanip>  // std::hex, std::setfill, std::setw
+#include <iostream>
+#include <stdexcept>
 
-ClientConnection::ClientConnection() : m_socket(m_io), m_resolver(m_io) {
-    auto [ip, port] = m_fileManager.get_server_info();
+#include "fileManager.h"
+
+ClientConnection::ClientConnection() : m_socket(m_io)
+{
+    auto [ip, port] = FileManager::getServerInfo();
     m_ip = ip;
     m_port = port;
 }
 
-
-void ClientConnection::createConnection() {
-    try {
-        std::cout << "Connecting to " << m_ip << ":" << m_port << std::endl;
-        boost::asio::connect(m_socket, m_resolver.resolve(m_ip, m_port));
-        std::cout << "Connected to server" << std::endl;
-    } catch (const std::exception& e) {
-        std::cerr << "Error connecting to server: " << e.what() << std::endl;
-    }
+ClientConnection::~ClientConnection()
+{
+    close();
 }
 
-void ClientConnection::sendMessage(const std::string a_data) {
-    try {
-        boost::asio::write(m_socket, boost::asio::buffer(a_data, a_data.size()));
-        std::cout << "Message sent" << std::endl;
-    } catch (const std::exception& e) {
-        std::cerr << "Error sending message: " << e.what() << std::endl;
+void ClientConnection::connectToServer()
+{
+    if (m_connected)
+    {
+        return;
     }
+    boost::asio::ip::tcp::resolver resolver(m_io);
+    auto endpoints = resolver.resolve(m_ip, m_port);
+    boost::asio::connect(m_socket, endpoints);
+    m_connected = true;
 }
 
-std::string toHex(const std::vector<uint8_t>& data) {
-    std::ostringstream oss;
-    for (uint8_t byte : data) {
-        oss << std::hex << std::setfill('0') << std::setw(2) << (int)byte;
-    }
-    return oss.str();
+bool ClientConnection::isConnected() const
+{
+    return m_connected && m_socket.is_open();
 }
 
-Response ClientConnection::receiveMessage() {
-    try {
-        // שלב 1: קריאת Header (7 בתים)
-        uint8_t version;
-        uint16_t code;
-        uint32_t payload_size;
-
-        boost::asio::read(m_socket, boost::asio::buffer(&version, sizeof(version)));
-        boost::asio::read(m_socket, boost::asio::buffer(&code, sizeof(code)));
-        boost::asio::read(m_socket, boost::asio::buffer(&payload_size, sizeof(payload_size)));
-
-        code = ntohs(code);  // המרת Endianness
-        payload_size = ntohl(payload_size);
-
-        std::cout << "Version: " << (int)version << ", Code: " << code << ", Payload size: " << payload_size << std::endl;
-
-        // שלב 2: קריאת ה-Payload (User ID)
-        std::vector<uint8_t> buffer(payload_size);
-        boost::asio::read(m_socket, boost::asio::buffer(buffer.data(), payload_size));
-
-        // ✅ המרת User ID למחרוזת קריאה
-        std::string user_id_hex = toHex(buffer);
-        std::cout << "User ID (hex): " << user_id_hex << std::endl;
-
-        return Response(version, code, payload_size, user_id_hex);
-
-    } catch (const std::exception& e) {
-        std::cerr << "Error receiving message: " << e.what() << std::endl;
-        return Response(0, 0, 0, "");
+void ClientConnection::close()
+{
+    boost::system::error_code ec;
+    if (m_socket.is_open())
+    {
+        m_socket.shutdown(boost::asio::ip::tcp::socket::shutdown_both, ec);
+        m_socket.close(ec);
     }
+    m_connected = false;
 }
 
-/*
-boost::asio::io_context io_context;
-tcp::socket s(io_context);
-tcp::resolver resolver(io_context);
-std::cout << "Connecting to " << ip << ":" << port << std::endl;
-boost::asio::connect(s, resolver.resolve(ip, port));
-int max_length = 1042;
-char request[max_length];
-std::cout << "Enter message: ";
-std::cin.getline(request, max_length);
-boost::asio::write(s, boost::asio::buffer(request,
-                                    max_length));
-*/
+void ClientConnection::sendRaw(const std::string &data)
+{
+    if (!isConnected())
+    {
+        connectToServer();
+    }
+    boost::asio::write(m_socket, boost::asio::buffer(data.data(), data.size()));
+}
+
+Response ClientConnection::receiveResponse()
+{
+    if (!isConnected())
+    {
+        throw std::runtime_error("Socket is not connected");
+    }
+
+    std::string headerBuf(RESPONSE_HEADER_SIZE, '\0');
+    boost::asio::read(m_socket, boost::asio::buffer(headerBuf.data(), RESPONSE_HEADER_SIZE));
+
+    uint32_t payloadSize = static_cast<uint32_t>(static_cast<uint8_t>(headerBuf[3])) |
+                           (static_cast<uint32_t>(static_cast<uint8_t>(headerBuf[4])) << 8) |
+                           (static_cast<uint32_t>(static_cast<uint8_t>(headerBuf[5])) << 16) |
+                           (static_cast<uint32_t>(static_cast<uint8_t>(headerBuf[6])) << 24);
+
+    std::string payloadBuf(payloadSize, '\0');
+    if (payloadSize > 0)
+    {
+        boost::asio::read(m_socket, boost::asio::buffer(payloadBuf.data(), payloadSize));
+    }
+
+    return Response::unpackHeaderAndPayload(headerBuf, payloadBuf);
+}

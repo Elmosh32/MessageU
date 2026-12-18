@@ -1,33 +1,45 @@
-#include <filesystem>
-#include <fstream>
-#include <iostream>
+#pragma once
+#ifndef FILEMANAGER_H
+#define FILEMANAGER_H
+
+#include <array>
+#include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
-const std::string SERVER_INFO_FILE_NAME = "server.info";
-const std::string USER_DATA_FILE_NAME = "my.info";
+#include "protocol.h"
 
-class FileManager {
-   public:
-    FileManager();
-    void saveFile(const std::string& a_filename, const std::vector<uint8_t>& a_fileData);
-    std::vector<uint8_t> retrieveFile(const std::string& a_filename);
-    void deleteFile(const std::string& a_filename);
-    std::vector<std::string> listFiles();
-    bool isRegistered();
-    std::pair<std::string, std::string> get_server_info();
+constexpr const char *SERVER_INFO_FILE_NAME = "server.info";
+constexpr const char *USER_DATA_FILE_NAME = "my.info";
 
-   private:
-    bool fileExists(const std::string& a_filename);
-
-    std::string m_directory;
-    std::string m_fileExtension;
-    std::string m_fileList;
-    std::string m_filePath;
-    std::string m_fileName;
-    std::string m_fileData;
-    std::ifstream m_file;
-    std::ofstream m_outputFile;
-    std::vector<std::string> m_files;
-    std::vector<uint8_t> m_data;
+struct SavedClientInfo
+{
+    std::string username;
+    std::array<uint8_t, ID_SIZE> clientId{};
+    std::string privateKeyRaw;
+    bool loaded = false;
 };
+
+class FileManager
+{
+public:
+    static std::pair<std::string, std::string> getServerInfo(const std::string &filename = SERVER_INFO_FILE_NAME);
+    static bool isRegistered(const std::string &filename = USER_DATA_FILE_NAME);
+    static void saveClientData(const std::string &username,
+                               const std::array<uint8_t, ID_SIZE> &clientId,
+                               const std::string &privateKeyRaw,
+                               const std::string &filename = USER_DATA_FILE_NAME);
+    static SavedClientInfo loadClientData(const std::string &filename = USER_DATA_FILE_NAME);
+
+    static std::string bytesToHex(const uint8_t *data, size_t len);
+    static std::string bytesToHex(const std::array<uint8_t, ID_SIZE> &id);
+    static std::array<uint8_t, ID_SIZE> hexToId16(const std::string &hexStr);
+    static std::string stripNewlines(const std::string &str);
+
+    static bool isPureAscii(const std::string &str);
+    static bool readBinaryFile(const std::string &path, std::string &outData);
+    static std::string writeTempFile(const std::string &data);
+};
+
+#endif // FILEMANAGER_H

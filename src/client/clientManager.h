@@ -1,17 +1,18 @@
-#include "client.h"
-#include "requestHandler.h"
-#include "uiManager.h"
+#pragma once
+#ifndef CLIENTMANAGER_H
+#define CLIENTMANAGER_H
 
-class ClientManager {
-   public:
+#include "requestHandler.h"
+
+class ClientManager
+{
+public:
     ClientManager();
     void run();
 
-   private:
-    void connectToServer();
-
-    Client m_client;
-    RequestHandler m_request;
-    std::string m_ip;
-    std::string m_port;
+private:
+    RequestHandler m_requestHandler;
+    bool m_shouldExit = false;
 };
+
+#endif // CLIENTMANAGER_H

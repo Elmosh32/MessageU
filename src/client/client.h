@@ -2,56 +2,71 @@
 #ifndef CLIENT_H
 #define CLIENT_H
 
-#include <stdlib.h>
-
-#include <boost/asio.hpp>
-// #include <boost/uuid/uuid.hpp>     // uuid class
-// #include <boost/uuid/uuid_io.hpp>  // streaming operators etc.
+#include <array>
 #include <cstdint>
-#include <fstream>
-#include <iostream>
+#include <map>
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
 
-#include "./security/AESWrapper.h"
-#include "./security/Base64Wrapper.h"
-#include "./security/RSAWrapper.h"
-// #include "fileManager.h"
+#include "fileManager.h"
+#include "protocol.h"
+#include "security/AESWrapper.h"
+#include "security/RSAWrapper.h"
 
-class Client {
-   public:
-    Client();
-    void acceptServerConnection();
-    void handleRequest();
-    void createRsaPair();
-    void createSymmetricKey();
-    void updateClientInfo(std::string a_clientName, std::string a_clientId);
-
-    std::string getClientPublicKey() const;
-    std::string getClientPrivateKey() const;
-    std::string getClientSymmetricKey() const;
-
-   private:
-    std::string base64_encode(const std::string& data) const;
-
-    // FileManager m_fileManager;
-    // boost::uuids::uuid m_clientUuid;
-    std::string m_clientUuid;
-    // std::vector<uint8_t> m_clientUuid;
-    std::string m_clientName;
-    // std::vector<uint8_t> m_privateKey;
-    std::string m_privateKey;
-    std::string m_publicKey;
-
-    std::string m_clientPublicKey;
-    std::string m_clientSymmetricKey;
-    std::string m_serverPublicKey;
-    std::string m_serverSymmetricKey;
-
-    boost::asio::io_context m_io;
-
-    std::string m_serverIp;
-    uint16_t m_serverPort;
-    std::string m_clientIp;
-    uint16_t m_clientPort;
+struct RemoteClientInfo
+{
+    std::array<uint8_t, ID_SIZE> id{};
+    std::string name;
+    bool hasPublicKey = false;
+    std::string publicKey160;
+    bool hasSymmetricKey = false;
+    std::array<uint8_t, AESWrapper::DEFAULT_KEYLENGTH> symmetricKey{};
 };
 
-#endif  // CLIENT_H
+class Client
+{
+public:
+    Client();
+
+    bool isRegistered() const;
+    void ensureLoadedFromDisk();
+
+    void prepareNewRegistration(const std::string &username);
+    void completeRegistration(const std::string &username, const std::array<uint8_t, ID_SIZE> &clientId);
+
+    const std::string &getUsername() const;
+    const std::array<uint8_t, ID_SIZE> &getClientId() const;
+    std::string getPublicKey160() const;
+
+    void upsertClientsList(const std::vector<ClientEntry> &entries);
+    void setClientPublicKey(const std::array<uint8_t, ID_SIZE> &clientId, const std::string &pubKey160);
+    void setClientSymmetricKey(const std::array<uint8_t, ID_SIZE> &clientId,
+                               const std::array<uint8_t, AESWrapper::DEFAULT_KEYLENGTH> &symKey);
+
+    std::optional<RemoteClientInfo> findClientByName(const std::string &name) const;
+    std::optional<RemoteClientInfo> findClientById(const std::array<uint8_t, ID_SIZE> &id) const;
+
+    std::array<uint8_t, AESWrapper::DEFAULT_KEYLENGTH> generateAndStoreSymmetricKeyFor(
+        const std::array<uint8_t, ID_SIZE> &targetId);
+
+    std::string encryptWithPublicKey(const std::string &pubKey160, const std::string &plain) const;
+    std::string decryptWithPrivateKey(const std::string &cipher) const;
+
+    std::optional<std::string> encryptWithSymmetricKey(const std::array<uint8_t, ID_SIZE> &targetId,
+                                                       const std::string &plain) const;
+    std::optional<std::string> decryptWithSymmetricKey(const std::array<uint8_t, ID_SIZE> &senderId,
+                                                       const std::string &cipher) const;
+
+private:
+    std::string m_username;
+    std::array<uint8_t, ID_SIZE> m_clientId{};
+    std::string m_privateKeyRaw;
+    std::unique_ptr<RSAPrivateWrapper> m_rsaPriv;
+
+    // Keyed by hex(clientId)
+    std::map<std::string, RemoteClientInfo> m_knownClients;
+};
+
+#endif // CLIENT_H
