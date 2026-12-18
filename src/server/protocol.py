@@ -1,14 +1,15 @@
-# protocol.py
-
 from enum import Enum
-import json
 import struct
-import binascii
 
 ID_SIZE = 16
+NAME_SIZE = 255
+PUBLIC_KEY_SIZE = 160
+REQUEST_HEADER_FORMAT = f"<{ID_SIZE}sBHI"
+REQUEST_HEADER_SIZE = struct.calcsize(REQUEST_HEADER_FORMAT)  # 23 bytes
+RESPONSE_HEADER_FORMAT = "<BHI"
+RESPONSE_HEADER_SIZE = struct.calcsize(RESPONSE_HEADER_FORMAT)  # 7 bytes
 
 
-################################## Request parsing ##################################
 class ClientRequestCodes(Enum):
     Register = 600
     UsersList = 601
@@ -17,18 +18,11 @@ class ClientRequestCodes(Enum):
     GetPendingMessages = 604
 
 
-class RequestFieldsPosition(Enum):
-    ClientIdStart = 0
-    ClientIdEnd = 16
-    VersionStart = 16
-    VersionEnd = 17
-    CodeStart = 17
-    CodeEnd = 19
-    PayloadSizeStart = 19
-    PayloadSizeEnd = 23
-
-
-################################## Response builders ##################################
+class MessageTypes(Enum):
+    SymmetricKeyRequest = 1
+    SymmetricKeySend = 2
+    TextMessage = 3
+    FileMessage = 4
 
 
 class ServerResponseCodes(Enum):
@@ -41,99 +35,129 @@ class ServerResponseCodes(Enum):
 
 
 class RequestHeader:
-    def __init__(self, client_id, version, code, payload_size):
+    def __init__(self, client_id: bytes, version: int, code: int, payload_size: int):
         self.client_id = client_id
         self.version = version
         self.code = code
         self.payload_size = payload_size
 
-    def encode(self):
+    def pack(self) -> bytes:
         return struct.pack(
-            f">{ID_SIZE}s B H I",
+            REQUEST_HEADER_FORMAT,
             self.client_id,
             self.version,
             self.code,
             self.payload_size,
         )
 
+    @classmethod
+    def unpack(cls, data: bytes) -> "RequestHeader":
+        client_id, version, code, payload_size = struct.unpack(REQUEST_HEADER_FORMAT, data)
+        return cls(client_id, version, code, payload_size)
+
 
 class ResponseHeader:
-    def __init__(self, version, code, payload_size):
+    def __init__(self, version: int, code: int, payload_size: int):
         self.version = version
         self.code = code
         self.payload_size = payload_size
 
-    def encode(self):
-        return struct.pack(f">B H I", self.version, self.code, self.payload_size)
+    def pack(self) -> bytes:
+        return struct.pack(RESPONSE_HEADER_FORMAT, self.version, self.code, self.payload_size)
 
 
-################################## Protocol Helper Functions ##################################
+def recv_exact(sock, size: int) -> bytes:
+    if size == 0:
+        return b""
+    chunks = []
+    received = 0
+    while received < size:
+        chunk = sock.recv(size - received)
+        if not chunk:
+            if received == 0:
+                return b""
+            raise ConnectionError("Connection closed before receiving full data")
+        chunks.append(chunk)
+        received += len(chunk)
+    return b"".join(chunks)
 
 
 def decode_request(client_socket):
-    header_format = f">{ID_SIZE}s B H I"
-    header_size = struct.calcsize(header_format)
+    header_data = recv_exact(client_socket, REQUEST_HEADER_SIZE)
+    if header_data == b"":
+        return None, b""
+    if len(header_data) != REQUEST_HEADER_SIZE:
+        raise ValueError("Failed to receive full request header")
 
-    header_data = client_socket.recv(header_size)
-    if len(header_data) != header_size:
-        raise ValueError("Failed to receive full header")
+    header = RequestHeader.unpack(header_data)
+    payload_bytes = recv_exact(client_socket, header.payload_size)
+    if len(payload_bytes) != header.payload_size:
+        raise ValueError("Failed to receive full request payload")
 
-    # client_id, version, code, payload_size = struct.unpack(header_format, header_data)
-    (
-        RequestHeader.client_id,
-        RequestHeader.version,
-        RequestHeader.code,
-        RequestHeader.payload_size,
-    ) = struct.unpack(header_format, header_data)
-
-    payload_data = b""
-    while len(payload_data) < RequestHeader.payload_size:
-        chunk = client_socket.recv(RequestHeader.payload_size - len(payload_data))
-        if not chunk:
-            raise ValueError("Connection lost while receiving payload")
-        payload_data += chunk
-
-    payload = payload_data.decode("utf-8")
-
-    return {
-        RequestHeader: RequestHeader,
-        payload: payload,
-    }
+    return header, payload_bytes
 
 
-def encode_response(code, user, version=1):
-    print("Code:", code)
-    if code == ServerResponseCodes.RegistrationSuccess.value:
-        print("Registration success")
-        return encode_registration_success_response(code, user, version)
-    elif code == ServerResponseCodes.UsersList.value:
-        return encode_users_list_response(user, version)
-    else:
-        print("General error")
-        return encode_general_error_response(version, code)
+def pack_fixed_ascii_name(name: str) -> bytes:
+    raw = name.encode("ascii")
+    if len(raw) >= NAME_SIZE:
+        raise ValueError("Name exceeds maximum allowed length")
+    return raw.ljust(NAME_SIZE, b"\x00")
 
 
-def encode_registration_success_response(code, user, version):
-    header = ResponseHeader(version, code, len(user.id))
-    header_bytes = header.encode()
-
-    print("Header bytes:", header_bytes)
-    print("User ID:", user.id)
-    print("User ID length:", len(user.id))
-    print("code:", code)
-
-    # ✅ הוספת ה-User ID לגוף התגובה
-    response_bytes = header_bytes + user.id
-    print("Response bytes:", response_bytes)
-    print("Response bytes:", binascii.hexlify(response_bytes))  # ✅ הדפס תשובה שלמה
-
-    return response_bytes  # ✅ עכשיו מחזירים גם את ה-User ID
+def unpack_fixed_ascii_name(raw_name: bytes) -> str:
+    null_idx = raw_name.find(b"\x00")
+    trimmed = raw_name if null_idx == -1 else raw_name[:null_idx]
+    return trimmed.decode("ascii")
 
 
-def encode_users_list_response(user, version):
-    pass
+def encode_registration_success_response(client_id: bytes, version: int = 1) -> bytes:
+    if len(client_id) != ID_SIZE:
+        raise ValueError("Invalid client_id length")
+    header = ResponseHeader(version, ServerResponseCodes.RegistrationSuccess.value, ID_SIZE)
+    return header.pack() + client_id
 
 
-def encode_general_error_response(version, code):
-    header = ResponseHeader(version, code, 0)
-    return header.encode()
+def encode_users_list_response(users: list[tuple[bytes, str]], version: int = 1) -> bytes:
+    entry_size = ID_SIZE + NAME_SIZE
+    payload = bytearray()
+    for uid, uname in users:
+        if len(uid) != ID_SIZE:
+            raise ValueError("Invalid user ID length")
+        payload.extend(uid)
+        payload.extend(pack_fixed_ascii_name(uname))
+    header = ResponseHeader(version, ServerResponseCodes.UsersList.value, len(payload))
+    return header.pack() + bytes(payload)
+
+
+def encode_public_key_response(client_id: bytes, public_key: bytes, version: int = 1) -> bytes:
+    if len(client_id) != ID_SIZE or len(public_key) != PUBLIC_KEY_SIZE:
+        raise ValueError("Invalid client ID or public key size")
+    payload = client_id + public_key
+    header = ResponseHeader(version, ServerResponseCodes.PublicKey.value, len(payload))
+    return header.pack() + payload
+
+
+def encode_message_sent_response(to_client_id: bytes, message_id: int, version: int = 1) -> bytes:
+    if len(to_client_id) != ID_SIZE:
+        raise ValueError("Invalid target client ID length")
+    payload = to_client_id + struct.pack("<I", message_id)
+    header = ResponseHeader(version, ServerResponseCodes.MessageSent.value, len(payload))
+    return header.pack() + payload
+
+
+def encode_pending_messages_response(messages: list[tuple[bytes, int, int, bytes]], version: int = 1) -> bytes:
+    # Each tuple: (from_client_id, message_id, message_type, content_bytes)
+    payload = bytearray()
+    for from_id, msg_id, msg_type, content in messages:
+        if len(from_id) != ID_SIZE:
+            raise ValueError("Invalid sender client ID length")
+        payload.extend(from_id)
+        payload.extend(struct.pack("<IBI", msg_id, msg_type, len(content)))
+        payload.extend(content)
+    header = ResponseHeader(version, ServerResponseCodes.PendingMessages.value, len(payload))
+    return header.pack() + bytes(payload)
+
+
+def encode_general_error_response(version: int = 1) -> bytes:
+    header = ResponseHeader(version, ServerResponseCodes.GeneralError.value, 0)
+    return header.pack()

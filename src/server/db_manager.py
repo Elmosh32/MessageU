@@ -1,220 +1,166 @@
 import sqlite3
-from registered_users import *
-from pending_messages import PendingMessage
+import uuid
+from datetime import datetime
+from protocol import ID_SIZE, NAME_SIZE, PUBLIC_KEY_SIZE
 
 DB_FILE = "defensive.db"
-USER_TABLE = "registered_users"
-PENDING_MESSAGES_TABLE = "pending_messages"
+SERVER_VERSION = 2
 
 
 class DbManager:
-    def __init__(self):
-        self.create_table()
+    def __init__(self, db_path: str = DB_FILE):
+        self.db_path = db_path
+        self._init_db()
 
-    #    def create_table(self, data):
-    #         print(f"cREATE TABLE {data.__class__.__name__}")
-    #         conn = sqlite3.connect("defensive.db")
-    #         c = conn.cursor()
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self.db_path, check_same_thread=False)
+        conn.row_factory = sqlite3.Row
+        return conn
 
-    #         if data.__class__.__name__ == "User":
-    #             c.execute(
-    #                 """CREATE TABLE IF NOT EXISTS registered_users (
-    #                 id UUID PRIMARY KEY,
-    #                 user_name TEXT NOT NULL,
-    #                 public_key TEXT NOT NULL,
-    #                 Last_seen timestamp
-    #             )"""
-    #             )
-    #         elif data.__class__.__name__ == "PendingMessage":
-    #             c.execute(
-    #                 """CREATE TABLE IF NOT EXISTS pending_messages (
-    #                 id UUID PRIMARY KEY,
-    #                 user_id TEXT NOT NULL,
-    #                 message TEXT NOT NULL,
-    #                 timestamp timestamp
-    #             )"""
-    #             )
-
-    #         conn.commit()
-    #         conn.close()
-
-    def create_table(self):
-        conn = sqlite3.connect(DB_FILE)
-        c = conn.cursor()
-        self.create_user_table(c)
-        self.create_pending_messages_table(c)
-
-        conn.commit()
-        conn.close()
-
-    def create_user_table(self, c):
-        c.execute(
-            f"""CREATE TABLE IF NOT EXISTS {USER_TABLE} (
-            id BLOB NOT NULL PRIMARY KEY,
-            user_name TEXT UNIQUE NOT NULL,
-            public_key TEXT NOT NULL,
-            Last_seen timestamp
-        );
-        """
-        )
-
-    def create_pending_messages_table(self, c):
-        c.execute(
-            f"""CREATE TABLE IF NOT EXISTS {PENDING_MESSAGES_TABLE} (
-            id UUID PRIMARY KEY,
-            user_id TEXT NOT NULL,
-            message TEXT NOT NULL,
-            timestamp timestamp
-        )"""
-        )
-
-    def insert_data(self, data):
-        try:
-            if data.__class__.__name__ == "User":
-                self.insert_user(data)
-            elif data.__class__.__name__ == "PendingMessage":
-                self.insert_pending_message(data)
-            else:
-                return False
-        except Exception as e:
-            print(e)
-            return False
-
-        return True
-
-    def insert_user(self, user):
-        try:
-            self.check_user_fields(user)
-
-            conn = sqlite3.connect("defensive.db")
-            c = conn.cursor()
-            c.execute(
-                "INSERT INTO registered_users VALUES (?, ?, ?, ?)",
-                (user.id, user.user_name, user.public_key, user.last_seen),
+    def _init_db(self) -> None:
+        with self._connect() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """
+                CREATE TABLE IF NOT EXISTS clients (
+                    ID BLOB NOT NULL PRIMARY KEY,
+                    UserName TEXT UNIQUE NOT NULL,
+                    PublicKey BLOB NOT NULL,
+                    LastSeen TEXT NOT NULL
+                )
+                """
+            )
+            cursor.execute(
+                """
+                CREATE TABLE IF NOT EXISTS messages (
+                    ID INTEGER PRIMARY KEY AUTOINCREMENT,
+                    ToClient BLOB NOT NULL,
+                    FromClient BLOB NOT NULL,
+                    Type INTEGER NOT NULL,
+                    Content BLOB NOT NULL
+                )
+                """
             )
             conn.commit()
-            conn.close()
-        except Exception as e:
-            raise ValueError(f'[ERROR] - Cant add "{user.user_name}" to db - {e}')
 
-    def insert_pending_message(self, message):
-        conn = sqlite3.connect("defensive.db")
-        c = conn.cursor()
-        c.execute(
-            "INSERT INTO pending_messages VALUES (?, ?, ?, ?)",
-            (message.id, message.user_id, message.message, message.timestamp),
-        )
-        conn.commit()
-        conn.close()
+    def register_client(self, user_name: str, public_key: bytes) -> bytes:
+        if not user_name or len(user_name.encode("ascii")) >= NAME_SIZE:
+            raise ValueError("Invalid username")
+        if len(public_key) != PUBLIC_KEY_SIZE:
+            raise ValueError("Invalid public key size")
 
-    def check_user_fields(self, user):
-        if len(user.id) != UserFieldSize.ID.value:
-            raise ValueError(
-                f'[ERROR] - Cant add "{user.user_name}" to db - Invalid ID'
+        now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        with self._connect() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT 1 FROM clients WHERE UserName = ?", (user_name,))
+            if cursor.fetchone() is not None:
+                raise ValueError("Username already exists")
+
+            while True:
+                client_id = uuid.uuid4().bytes
+                cursor.execute("SELECT 1 FROM clients WHERE ID = ?", (client_id,))
+                if cursor.fetchone() is None:
+                    break
+
+            cursor.execute(
+                "INSERT INTO clients (ID, UserName, PublicKey, LastSeen) VALUES (?, ?, ?, ?)",
+                (sqlite3.Binary(client_id), user_name, sqlite3.Binary(public_key), now_str),
             )
-        elif (
-            len(user.user_name) > UserFieldSize.USER_NAME.value
-            or len(user.user_name) == 0
-        ):
-            raise ValueError("Invalid user name")
-        elif (
-            len(user.public_key) > UserFieldSize.PUBLIC_KEY.value
-            or len(user.public_key) == 0
-        ):
-            print("public_key-size", user.public_key.__sizeof__())
-            print("public_key", user.public_key)
-            raise ValueError("Invalid public key")
-        elif self.user_id_exists(user.id):
-            raise ValueError(f"user with id {user.id} already exists")
-        elif self.user_name_exists(user.user_name):
-            raise ValueError(f"user with same name already exists")
+            conn.commit()
+            return client_id
 
-    def user_id_exists(self, id):
-        conn = sqlite3.connect("defensive.db")
-        c = conn.cursor()
-        c.execute("SELECT * FROM registered_users WHERE id=?", (id,))
-        if c.fetchone():
-            conn.close()
-            return True
-        conn.close()
-        return False
+    def client_exists(self, client_id: bytes) -> bool:
+        if len(client_id) != ID_SIZE:
+            return False
+        with self._connect() as conn:
+            cursor = conn.cursor()
+            cursor.execute("SELECT 1 FROM clients WHERE ID = ?", (sqlite3.Binary(client_id),))
+            return cursor.fetchone() is not None
 
-    def user_name_exists(self, user_name):
-        conn = sqlite3.connect("defensive.db")
-        c = conn.cursor()
-        c.execute("SELECT * FROM registered_users WHERE user_name=?", (user_name,))
-        if c.fetchone():
-            conn.close()
-            return True
-        conn.close()
-        return False
-
-    def get_user_name(self, user):
-        conn = sqlite3.connect("defensive.db")
-        c = conn.cursor()
-        c.execute("SELECT user_name FROM registered_users WHERE id=?", (user.id,))
-        user_name = c.fetchone()[0]
-        conn.close()
-        return user_name
-
-    def get_user_id(self, user):
-        id = None
-        try:
-            conn = sqlite3.connect("defensive.db")
-            c = conn.cursor()
-            c.execute(
-                "SELECT id FROM registered_users WHERE user_name=?",
-                (user.user_name,),
+    def update_last_seen(self, client_id: bytes) -> None:
+        now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        with self._connect() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE clients SET LastSeen = ? WHERE ID = ?",
+                (now_str, sqlite3.Binary(client_id)),
             )
-            id = c.fetchone()[0]
-            conn.close()
-            return id
-        except Exception as e:
-            return id
+            conn.commit()
 
-    def get_user_public_key(self, user):
-        conn = sqlite3.connect("defensive.db")
-        c = conn.cursor()
-        c.execute(
-            "SELECT public_key FROM registered_users WHERE user_name=?",
-            (user.user_name,),
-        )
-        public_key = c.fetchone()[0]
-        conn.close()
-        return public_key
-
-    def get_user_last_seen(self, user):
-        conn = sqlite3.connect("defensive.db")
-        c = conn.cursor()
-        c.execute(
-            "SELECT Last_seen FROM registered_users WHERE user_name=?",
-            (user.user_name,),
-        )
-        last_seen = c.fetchone()[0]
-        conn.close()
-        return last_seen
-
-    def user_exists(self, user):
-        if (
-            self.get_user_id(user) == user.id
-            and self.get_user_name(user) == user.user_name
-        ):
-            return True
-        return False
-
-    def get_users(self, user):
-        # get id and username from all users except the one with the given name
-        if not self.user_exists(user):
-            raise ValueError(
-                f"[ERROR] - In get user list - got invalid details for {user.user_name}"
+    def get_other_clients(self, requester_id: bytes) -> list[tuple[bytes, str]]:
+        with self._connect() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT ID, UserName FROM clients WHERE ID != ? ORDER BY UserName ASC",
+                (sqlite3.Binary(requester_id),),
             )
+            return [(bytes(row["ID"]), str(row["UserName"])) for row in cursor.fetchall()]
 
-        conn = sqlite3.connect("defensive.db")
-        c = conn.cursor()
-        c.execute(
-            "SELECT id, user_name FROM registered_users WHERE user_name!=?",
-            (user.user_name,),
-        )
-        users = c.fetchall()
-        conn.close()
-        return users
+    def get_public_key(self, target_client_id: bytes) -> bytes | None:
+        if len(target_client_id) != ID_SIZE:
+            return None
+        with self._connect() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "SELECT PublicKey FROM clients WHERE ID = ?",
+                (sqlite3.Binary(target_client_id),),
+            )
+            row = cursor.fetchone()
+            return bytes(row["PublicKey"]) if row is not None else None
+
+    def store_message(
+        self,
+        from_client_id: bytes,
+        to_client_id: bytes,
+        msg_type: int,
+        content: bytes,
+    ) -> int:
+        if not self.client_exists(to_client_id):
+            raise ValueError("Target client does not exist")
+        with self._connect() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                "INSERT INTO messages (ToClient, FromClient, Type, Content) VALUES (?, ?, ?, ?)",
+                (
+                    sqlite3.Binary(to_client_id),
+                    sqlite3.Binary(from_client_id),
+                    int(msg_type),
+                    sqlite3.Binary(content),
+                ),
+            )
+            conn.commit()
+            return int(cursor.lastrowid) & 0xFFFFFFFF
+
+    def pop_pending_messages(self, client_id: bytes) -> list[tuple[bytes, int, int, bytes]]:
+        with self._connect() as conn:
+            cursor = conn.cursor()
+            cursor.execute(
+                """
+                SELECT ID, FromClient, Type, Content
+                FROM messages
+                WHERE ToClient = ?
+                ORDER BY ID ASC
+                """,
+                (sqlite3.Binary(client_id),),
+            )
+            rows = cursor.fetchall()
+            result: list[tuple[bytes, int, int, bytes]] = []
+            msg_ids: list[int] = []
+            for row in rows:
+                msg_id = int(row["ID"])
+                msg_ids.append(msg_id)
+                result.append(
+                    (
+                        bytes(row["FromClient"]),
+                        msg_id & 0xFFFFFFFF,
+                        int(row["Type"]),
+                        bytes(row["Content"]),
+                    )
+                )
+
+            if msg_ids:
+                placeholders = ",".join("?" for _ in msg_ids)
+                cursor.execute(f"DELETE FROM messages WHERE ID IN ({placeholders})", msg_ids)
+                conn.commit()
+
+            return result
